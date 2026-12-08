@@ -8,6 +8,7 @@ import bisect
 import json
 import re
 import socket
+import struct
 import sys
 import zlib
 from collections import Counter
@@ -36,9 +37,26 @@ def _raw_ip(buf):
     return (dpkt.ip6.IP6 if buf[0] >> 4 == 6 else dpkt.ip.IP)(buf)
 
 
+def _wifi(buf):
+    """802.11 data frame -> IP, via the LLC/SNAP header that follows the variable-length 802.11 header."""
+    # ponytail: signature scan instead of decoding 802.11 frame control; enough for data frames
+    i = buf.find(b"\xaa\xaa\x03\x00\x00\x00", 24, 48)
+    if i < 0 or buf[i + 6:i + 8] not in (b"\x08\x00", b"\x86\xdd"):
+        return None
+    return _raw_ip(buf[i + 8:])
+
+
+def _ethernet(buf):
+    ip = dpkt.ethernet.Ethernet(buf).data  # also unwraps 802.1Q VLAN tags
+    # Windows pktmon writes Wi-Fi driver frames as raw 802.11 under the Ethernet link type
+    return _wifi(buf) if isinstance(ip, bytes) else ip
+
+
 def _link_decoder(dlt):
     if dlt == dpkt.pcap.DLT_EN10MB:
-        return lambda b: dpkt.ethernet.Ethernet(b).data  # also unwraps 802.1Q VLAN tags
+        return _ethernet
+    if dlt == 105:  # IEEE 802.11
+        return _wifi
     if dlt in (dpkt.pcap.DLT_NULL, dpkt.pcap.DLT_LOOP):
         return lambda b: dpkt.loopback.Loopback(b).data
     if dlt == dpkt.pcap.DLT_LINUX_SLL:
@@ -294,18 +312,50 @@ def _sni(data):
 
 # ---------------------------------------------------------------- UDP: DNS, QUIC
 
+def _dns_name(buf, p, depth=0):
+    labels = []
+    while True:
+        n = buf[p]
+        if n & 0xC0 == 0xC0:  # compression pointer to an earlier name
+            if depth > 8:
+                raise ValueError("DNS name pointer loop")
+            labels.append(_dns_name(buf, (n & 0x3F) << 8 | buf[p + 1], depth + 1)[0])
+            return ".".join(labels), p + 2
+        p += 1
+        if n == 0:
+            return ".".join(labels), p
+        labels.append(buf[p:p + n].decode("ascii", "replace"))
+        p += n
+
+
+def _dns(buf):
+    """DNS message -> (id, is_response, question names, A/AAAA answer IPs). Other record types are skipped
+    (dpkt.dns rejects whole responses that carry e.g. the HTTPS records browsers ask for)."""
+    qid, flags, qdcount, ancount = struct.unpack("!HHHH", buf[:8])
+    p, names, ips = 12, [], []
+    for _ in range(qdcount):
+        name, p = _dns_name(buf, p)
+        names.append(name)
+        p += 4  # qtype, qclass
+    for _ in range(ancount):
+        _, p = _dns_name(buf, p)
+        rtype, _, _, rdlen = struct.unpack("!HHIH", buf[p:p + 10])
+        p += 10
+        if (rtype, rdlen) in ((1, 4), (28, 16)):
+            ips.append(_addr(buf[p:p + rdlen]))
+        p += rdlen
+    return qid, bool(flags & 0x8000), names, ips
+
+
 def _add_udp(src, dst, udp, dns_seen, ip_names, quic_flows):
     if 53 in (udp.sport, udp.dport):
-        msg = dpkt.dns.DNS(udp.data)
-        if msg.qr == dpkt.dns.DNS_Q:
-            for q in msg.qd:  # keyed by query id so retransmits/duplicate copies count once
-                dns_seen.add((src, udp.sport, msg.id, q.name))
-        elif msg.qd:
-            for rr in msg.an:
-                if rr.type == dpkt.dns.DNS_A:
-                    ip_names[_addr(rr.ip)] = msg.qd[0].name
-                elif rr.type == dpkt.dns.DNS_AAAA:
-                    ip_names[_addr(rr.ip6)] = msg.qd[0].name
+        qid, is_response, names, ips = _dns(bytes(udp.data))
+        if not is_response:
+            for name in names:  # keyed by query id so retransmits/duplicate copies count once
+                dns_seen.add((src, udp.sport, qid, name))
+        elif names:
+            for ip in ips:
+                ip_names[ip] = names[0]
     elif 443 in (udp.sport, udp.dport):
         a, b = (src, udp.sport), (dst, udp.dport)
         quic_flows.add((a, b) if udp.dport == 443 else (b, a))

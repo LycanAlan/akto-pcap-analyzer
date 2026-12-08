@@ -19,13 +19,17 @@ class Capture:
     def __init__(self, f):
         self.w = dpkt.pcap.Writer(f, linktype=dpkt.pcap.DLT_EN10MB)
         self.t = 1796716800.0  # 2026-12-08 08:00 UTC
+        self.wifi = False  # True: raw 802.11 frames under the Ethernet link type, as Windows pktmon writes them
 
     def packet(self, src, dst, l4, proto):
         self.t += 0.003
         ip = dpkt.ip.IP(src=socket.inet_aton(src), dst=socket.inet_aton(dst), p=proto, data=l4, ttl=64)
         ip.len = 20 + len(bytes(l4))
-        eth = dpkt.ethernet.Ethernet(src=b"\x02" * 6, dst=b"\x04" * 6, type=dpkt.ethernet.ETH_TYPE_IP, data=ip)
-        self.w.writepkt(bytes(eth), ts=self.t)
+        if self.wifi:  # 26-byte QoS-data 802.11 header, LLC/SNAP, IPv4
+            frame = b"\x88\x01" + bytes(24) + b"\xaa\xaa\x03\x00\x00\x00\x08\x00" + bytes(ip)
+        else:
+            frame = bytes(dpkt.ethernet.Ethernet(src=b"\x02" * 6, dst=b"\x04" * 6, type=dpkt.ethernet.ETH_TYPE_IP, data=ip))
+        self.w.writepkt(frame, ts=self.t)
 
     def udp(self, src, sport, dst, dport, data):
         self.packet(src, dst, dpkt.udp.UDP(sport=sport, dport=dport, data=data, ulen=8 + len(data)), dpkt.ip.IP_PROTO_UDP)
@@ -37,7 +41,12 @@ class Capture:
         self.udp(CLIENT, sport, "1.1.1.1", 53, query)  # duplicate copy: must count once
         r = dpkt.dns.DNS(id=qid, qr=dpkt.dns.DNS_R, qd=q.qd,
                          an=[dpkt.dns.DNS.RR(name=name, type=dpkt.dns.DNS_A, ttl=60, ip=socket.inet_aton(ip))])
-        self.udp("1.1.1.1", 53, CLIENT, sport, bytes(r))
+        # plus an HTTPS (type 65) record, as browsers' resolvers return; dpkt.dns rejects the whole message
+        rdata = b"\x00\x01\x00\x00\x01\x00\x03\x02h2"
+        https_rr = b"\xc0\x0c" + (65).to_bytes(2, "big") + b"\x00\x01" + (60).to_bytes(4, "big") \
+            + len(rdata).to_bytes(2, "big") + rdata
+        raw = bytes(r)
+        self.udp("1.1.1.1", 53, CLIENT, sport, raw[:6] + (2).to_bytes(2, "big") + raw[8:] + https_rr)
 
 
 class Conn:
@@ -165,7 +174,14 @@ def write(path=OUT):
         m.send("c", req("GET", "/", "example.com"))
         m.send("s", resp(200, "OK", HTML)[:-40])
 
-        # 9. HTTP/3: QUIC over UDP 443, named through the DNS answer above
+        # 9. Wi-Fi frames under the Ethernet link type (what Windows pktmon produces)
+        cap.wifi = True
+        w = Conn(cap, 50010, "34.223.124.45", 80)
+        w.send("c", req("GET", "/online", "neverssl.com"))
+        w.send("s", resp(200, "OK", b"<html>online</html>"))
+        cap.wifi = False
+
+        # 10. HTTP/3: QUIC over UDP 443, named through the DNS answer above
         cap.udp(CLIENT, 50009, "142.250.183.4", 443, b"\xc3\x00\x00\x00\x01" + bytes(60))
         cap.udp("142.250.183.4", 443, CLIENT, 50009, b"\xc3\x00\x00\x00\x01" + bytes(40))
     return path

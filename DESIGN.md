@@ -81,8 +81,11 @@ consumed in a pipelined stream. tshark would need a 100 MB system package on the
 1. **Read.** Sniff the magic number: `0x0A0D0D0A` → pcapng reader, otherwise pcap reader
    (which rejects non-capture files with a clear error).
 2. **Decode link layer** by the file's link type (Ethernet incl. 802.1Q, Linux SLL,
-   BSD loopback/NULL, raw IP). Undecodable packets are counted in `warnings`.
-3. **Demultiplex.** UDP 53 → DNS. UDP 443 → QUIC flow counter. TCP → connection table keyed by
+   BSD loopback/NULL, raw IP, 802.11). Undecodable packets are counted in `warnings`.
+   Windows `pktmon` writes Wi-Fi driver frames as raw 802.11 while labelling the whole file
+   Ethernet, so a frame that doesn't decode as Ethernet is retried as 802.11 + LLC/SNAP.
+3. **Demultiplex.** UDP 53 → DNS (own small parser: `dpkt.dns` rejects whole responses that
+   contain the HTTPS/SVCB records browsers now request). UDP 443 → QUIC flow counter. TCP → connection table keyed by
    the 4-tuple; a fresh SYN on a key that already carried data starts a new connection
    (port reuse).
 4. **Reassemble each direction.** Segments are kept as `(seq, ts, payload)`. Sequence
@@ -148,8 +151,13 @@ cases: a request split across segments, an out-of-order segment, a retransmissio
 pipelined requests on one keep-alive connection, a chunked + gzipped response, a `HEAD`,
 a `404`, a JSON `POST`, a `100 Continue`, HTTP on port 8080, a ClientHello split across two
 segments, DNS query/answer, a QUIC packet. `backend/test_analyzer.py` asserts the exact
-expected output. The same file is the "Try the sample" capture. A real capture from this
-machine (`pktmon`, see README) is used for the demo screenshots.
+expected output. The same file is the "Try the sample" capture.
+
+A real 27-second `pktmon` capture from a Windows laptop (19,425 packets, see README) found
+two bugs the synthetic sample didn't have: 802.11 frames under the Ethernet link type, and DNS
+responses carrying HTTPS records. Both are now cases in the sample, and the test fails on the
+code from before the fix. pktmon also logs each packet once per network-stack layer (about
+16 copies here); TCP reassembly already drops byte ranges it has seen, so counts stay correct.
 
 ## 9. Scaling it the way Akto would (not built)
 

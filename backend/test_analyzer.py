@@ -16,7 +16,7 @@ def _result():
 def test_sample_capture():
     r = _result()
     s = r["summary"]
-    assert (s["format"], s["http_requests"], s["http_responses"], s["tcp_connections"]) == ("pcap", 10, 10, 8)
+    assert (s["format"], s["http_requests"], s["http_responses"], s["tcp_connections"]) == ("pcap", 11, 11, 9)
     assert r["warnings"] == []
 
     urls = {(u["method"], u["url"]): u for u in r["urls"]}
@@ -24,6 +24,7 @@ def test_sample_capture():
     assert urls[("GET", "http://example.com/missing")]["statuses"] == {"404": 1}  # paired after HEAD
     assert urls[("GET", "http://localhost:8080/api/v1/items?page=2")]["statuses"] == {"200": 1}  # port 8080 + seq wrap
     assert r["urls"][0]["url"] == "http://example.com/"  # sorted by frequency
+    assert urls[("GET", "http://neverssl.com/online")]["statuses"] == {"200": 1}  # 802.11 frames (pktmon)
 
     ep = {(e["method"], e["host"], e["template"]): e["count"] for e in r["endpoints"]}
     assert ep[("GET", "example.com", "/users/{id}")] == 2
