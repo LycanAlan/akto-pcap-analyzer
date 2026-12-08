@@ -14,6 +14,20 @@ Click **Try the sample capture** if you don't have a pcap handy.
 |---|---|---|
 | ![URL frequency](docs/urls.jpg) | ![API endpoints](docs/endpoints.jpg) | ![Request detail](docs/detail.jpg) |
 
+### On a real capture
+
+27 seconds of a Windows laptop's web traffic, recorded with `pktmon` while `curl` hit httpbin.org
+(19,425 packets, since pktmon logs each one about 16 times). Every request is found with the right
+counts, the three `/anything/users/N` calls collapse into one endpoint, and a plain-HTTP OCSP
+check Windows made on its own shows up too. The last shot is a PNG rebuilt from the raw packets.
+
+| URL frequency | API endpoints | Image response rebuilt from packets |
+|---|---|---|
+| ![Real capture, URLs](docs/real-urls.jpg) | ![Real capture, endpoints](docs/real-endpoints.jpg) | ![Real capture, image body](docs/real-image.jpg) |
+
+This capture also exposed two parser bugs the synthetic sample didn't have; both are fixed and
+now covered by tests (see [DESIGN.md](DESIGN.md#8-testing)).
+
 ## What it does
 
 - **URLs and frequency.** Every plaintext HTTP/1.x request, grouped by exact URL and sorted by hits, with the status codes each URL returned.
