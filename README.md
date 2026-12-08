@@ -4,12 +4,15 @@ Akto internship take-home, assignment 3. Give it a `.pcap` or `.pcapng` file and
 which URLs were called, the request and response headers and bodies of each call, and how
 often each URL was hit.
 
-**Live demo:** LIVE_URL (free tier, so the first load after a quiet spell can take ~40 s while it wakes up)
+**Live demo:** https://akto-pcap-analyzer.onrender.com (free tier, so the first load after a quiet spell can take ~40 s while it wakes up)
 
 Click **Try the sample capture** if you don't have a pcap handy.
 
-![URL frequency view](docs/urls.png)
-![Request detail](docs/detail.png)
+![Demo: load a capture, group by endpoint, open a request](docs/demo.gif)
+
+| URL frequency | API endpoints | Request detail |
+|---|---|---|
+| ![URL frequency](docs/urls.jpg) | ![API endpoints](docs/endpoints.jpg) | ![Request detail](docs/detail.jpg) |
 
 ## What it does
 
